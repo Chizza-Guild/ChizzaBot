@@ -4,6 +4,7 @@ const { Client, GatewayIntentBits } = require("discord.js");
 const { checkWordleResults, parseWordleMessage } = require("./wordle.js");
 const { loadEnvFromSupabase, loadBannedPlayers, addChangelogEntry, getAllPlayerCredentials, getMostRecentStats, insertPlayerStatistics, upsertPlayerCredentials, updatePlayerIgn, updatePlayerStatus } = require("./supabase.js");
 const { getDataFromPlayer, getCatacombsBracket, getSkyblockBracket, getNetworthBracket } = require("./datafetch.js");
+const { hypixelFetch, mojangFetch, logRequestStats } = require("./hypixel.js");
 
 let apiKey = process.env.HYPIXEL_API_KEY;
 const codeRunner = process.env.CODE_RUNNER_NAME;
@@ -81,38 +82,25 @@ async function manageUserRoles(discordMember, skyblockBracket, catacombsBracket,
 	}
 }
 
-async function fetchWithRetry(url, retries = 5) {
-	for (let i = 0; i < retries; i++) {
-		try {
-			const res = await fetch(url);
-			if (res.ok) return res;
-			console.warn(`Request failed (attempt ${i + 1}/${retries}): ${url} — status ${res.status}`);
-		} catch (err) {
-			console.warn(`Request error (attempt ${i + 1}/${retries}): ${url} — ${err.message}`);
-		}
-		if (i < retries - 1) await new Promise(resolve => setTimeout(resolve, 1000));
-	}
-	return null;
-}
-
 async function fetchGuildMembers(name, label) {
-	const findRes = await fetch(`https://api.hypixel.net/findGuild?key=${apiKey}&byName=${name}`);
-	const findResText = await findRes.text();
-	if (findRes.status == 403 || findResText.includes("Forbidden")) warnWithBigText("Invalid API Key");
+	const findRes = await hypixelFetch(`https://api.hypixel.net/findGuild?key=${apiKey}&byName=${encodeURIComponent(name)}`);
+	const findResText = findRes ? await findRes.text() : "";
+	if (!findRes || findRes.status == 403 || findResText.includes("Forbidden")) warnWithBigText("Invalid API Key");
 
 	const { success, guild: guildId } = JSON.parse(findResText);
 	if (!success || !guildId) warnWithBigText(`Hypixel guild not found: ${label}`);
 
-	const guildRes = await fetch(`https://api.hypixel.net/guild?key=${apiKey}&id=${guildId}`);
-	const guildJson = await guildRes.json();
-	if (!guildJson.success || !guildJson.guild) warnWithBigText(`Failed to fetch guild data: ${label}`);
+	const guildRes = await hypixelFetch(`https://api.hypixel.net/guild?key=${apiKey}&id=${guildId}`);
+	const guildJson = guildRes ? await guildRes.json() : null;
+	if (!guildJson?.success || !guildJson?.guild) warnWithBigText(`Failed to fetch guild data: ${label}`);
 
 	return guildJson.guild.members;
 }
 
 async function testApiKey(key) {
 	try {
-		const res = await fetch(`https://api.hypixel.net/findGuild?key=${key}&byName=test`);
+		const res = await hypixelFetch(`https://api.hypixel.net/findGuild?key=${key}&byName=test`);
+		if (!res) return false;
 		const text = await res.text();
 		return res.status != 403 && !text.includes("Forbidden");
 	} catch {
@@ -271,9 +259,16 @@ async function fetchApiKeyFromChannel(channelId) {
 			count++;
 			console.log(`Processing ${count}/${allMembers.length}: ${member.uuid}`);
 
-			const [mojangRes, profileApi] = await Promise.all([fetchWithRetry(`https://sessionserver.mojang.com/session/minecraft/profile/${member.uuid}`), fetchWithRetry(`https://api.hypixel.net/v2/skyblock/profiles?key=${apiKey}&uuid=${member.uuid}`)]);
+			const [mojangRes, profileApi] = await Promise.all([mojangFetch(`https://sessionserver.mojang.com/session/minecraft/profile/${member.uuid}`), hypixelFetch(`https://api.hypixel.net/v2/skyblock/profiles?key=${apiKey}&uuid=${member.uuid}`)]);
 
-			let username = mojangRes ? (await mojangRes.json()).name : "undefined";
+			let username = "undefined";
+			if (mojangRes) {
+				try {
+					username = JSON.parse(await mojangRes.text())?.name ?? "undefined";
+				} catch {
+					username = "undefined";
+				}
+			}
 
 			if (bannedSet.has(member.uuid)) await logChange(`Banned player detected in guild: ${username} (${member.uuid})`);
 
@@ -374,13 +369,12 @@ async function fetchApiKeyFromChannel(channelId) {
 					selections: allData.selections,
 				});
 			}
-
-			await new Promise(resolve => setTimeout(resolve, 1000));
 		} catch (error) {
 			console.log(error);
 		}
 	}
 
+	logRequestStats();
 	console.log("Managing Discord roles for all members...");
 
 	const discordIdToUUID = new Map();

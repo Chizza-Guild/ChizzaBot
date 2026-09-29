@@ -1,4 +1,5 @@
 import { ProfileNetworthCalculator } from "skyhelper-networth";
+import { hypixelFetch } from "./hypixel.js";
 
 export function getCatacombsBracket(experience) {
 	if (!experience) return null;
@@ -116,16 +117,14 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 		const bankBalance = profile.banking?.balance || 0;
 
 		let museumData = {};
-		try {
-			const museumRes = await fetch(`https://api.hypixel.net/v2/skyblock/museum?key=${apiKey}&profile=${profile.profile_id}`);
-			if (museumRes.ok) {
-				const museumJson = await museumRes.json();
-				if (museumJson.success && museumJson.members) {
-					museumData = museumJson.members?.[uuid.replace(/-/g, "")] || {};
-				}
+		const museumRes = await hypixelFetch(`https://api.hypixel.net/v2/skyblock/museum?key=${apiKey}&profile=${profile.profile_id}`);
+		if (museumRes) {
+			const museumJson = await museumRes.json();
+			if (museumJson.success && museumJson.members) {
+				museumData = museumJson.members?.[uuid.replace(/-/g, "")] || {};
 			}
-		} catch (e) {
-			// Museum data unavailable, continue without it
+		} else {
+			console.warn(`Museum data unavailable for profile ${profile.profile_id} — networth may be underestimated.`);
 		}
 
 		const networthManager = new ProfileNetworthCalculator(data, museumData, bankBalance);
