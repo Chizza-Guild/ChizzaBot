@@ -309,7 +309,7 @@ async function fetchApiKeyFromChannel(channelId) {
 				} else {
 					claimedDiscordIds.add(discordMember.user.id);
 
-					if (discordMember.nickname != username) {
+					if (discordMember.nickname != username && username != "undefined") {
 						try {
 							const oldDisplayName = discordMember.displayName;
 							await logChange(`Updated Discord nickname for ${discordMember.nickname || discordMember.user.username} to ${username}.`);

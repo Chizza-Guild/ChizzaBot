@@ -108,6 +108,11 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 	let skillApiClosed = "no";
 	let inventoryApiClosed = "no";
 
+	if (!Array.isArray(profileApiJson?.profiles)) {
+		console.warn(`Hypixel returned unexpected profiles shape for ${uuid}`);
+		return totals;
+	}
+
 	for (const profile of profileApiJson.profiles) {
 		if (profile?.game_mode == "bingo") continue;
 
