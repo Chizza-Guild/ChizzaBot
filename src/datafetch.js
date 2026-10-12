@@ -42,6 +42,9 @@ export function getNetworthBracket(networth) {
 	return null;
 }
 
+// Stored positionally in the `money` array, so this order must only ever be appended to.
+const ESSENCE_TYPES = ["DRAGON", "SPIDER", "DIAMOND", "UNDEAD", "WITHER", "GOLD", "ICE", "CRIMSON", "SAFARI"];
+
 export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 	const totals = {
 		networth: 0,
@@ -60,6 +63,7 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 		social_xp: 0,
 		carpentry_xp: 0,
 		combat_xp: 0,
+		hunting_xp: 0,
 		coin_purse: 0,
 		mote_purse: 0,
 		copper: 0,
@@ -91,6 +95,8 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 		fiery: 0,
 		infernal: 0,
 	};
+
+	const essence = Object.fromEntries(ESSENCE_TYPES.map(type => [type, 0]));
 
 	const highest = {
 		experience: 0,
@@ -152,8 +158,10 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 		totals.social_xp += Math.trunc(data.player_data?.experience?.SKILL_SOCIAL || 0);
 		totals.carpentry_xp += Math.trunc(data.player_data?.experience?.SKILL_CARPENTRY || 0);
 		totals.combat_xp += Math.trunc(data.player_data?.experience?.SKILL_COMBAT || 0);
+		totals.hunting_xp += Math.trunc(data.player_data?.experience?.SKILL_HUNTING || 0);
 		totals.coin_purse += Math.trunc(data.currencies?.coin_purse || 0);
 		totals.mote_purse += Math.trunc(data.currencies?.motes_purse || 0);
+		for (const type of ESSENCE_TYPES) essence[type] += Math.trunc(data.currencies?.essence?.[type]?.current || 0);
 		totals.copper += data.garden_player_data?.copper || 0;
 		totals.bank_account += Math.trunc(data.profile?.bank_account) || Math.trunc(profile?.banking?.balance) || 0;
 		totals.mineshafts_entered += data.glacite_player_data?.mineshafts_entered || 0;
@@ -219,8 +227,10 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 		}
 	}
 
-	const experiences = [highest.experience, totals.fishing_xp, totals.alchemy_xp, totals.dungeoneering_xp, totals.runecrafting_xp, totals.mining_xp, totals.farming_xp, totals.enchanting_xp, totals.taming_xp, totals.foraging_xp, totals.social_xp, totals.carpentry_xp, totals.combat_xp];
-	const money = [totals.networth, totals.non_cosmetic_networth, totals.coin_purse, totals.bank_account, totals.mote_purse, totals.copper];
+	// These arrays are persisted positionally, so entries may only be appended. Inserting
+	// would shift existing columns and corrupt every previously stored player row.
+	const experiences = [highest.experience, totals.fishing_xp, totals.alchemy_xp, totals.dungeoneering_xp, totals.runecrafting_xp, totals.mining_xp, totals.farming_xp, totals.enchanting_xp, totals.taming_xp, totals.foraging_xp, totals.social_xp, totals.carpentry_xp, totals.combat_xp, totals.hunting_xp];
+	const money = [totals.networth, totals.non_cosmetic_networth, totals.coin_purse, totals.bank_account, totals.mote_purse, totals.copper, ...ESSENCE_TYPES.map(type => essence[type])];
 	const mining = [totals.mineshafts_entered, totals.mithril_powder, totals.gemstone_powder, totals.glacite_powder];
 	const completions = [normalFloors.f0, normalFloors.f1, normalFloors.f2, normalFloors.f3, normalFloors.f4, normalFloors.f5, normalFloors.f6, normalFloors.f7, masterFloors.m1, masterFloors.m2, masterFloors.m3, masterFloors.m4, masterFloors.m5, masterFloors.m6, masterFloors.m7, kuudraTiers.none, kuudraTiers.hot, kuudraTiers.burning, kuudraTiers.fiery, kuudraTiers.infernal];
 	const dungeon = [totals.total_secrets, totals.healer_xp, totals.mage_xp, totals.berserk_xp, totals.archer_xp, totals.tank_xp];
