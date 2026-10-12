@@ -227,6 +227,7 @@ async function fetchApiKeyFromChannel(channelId) {
 
 	let dcUsersByNickname = new Map();
 	let dcUsersById = new Map();
+	const dcUsersByUsername = new Map();
 
 	try {
 		console.log("Fetching Discord server members...");
@@ -239,6 +240,7 @@ async function fetchApiKeyFromChannel(channelId) {
 
 			dcUsersById.set(discordId, member);
 			dcUsersByNickname.set(nickname, member);
+			dcUsersByUsername.set(member.user.username.toLowerCase(), member);
 		});
 
 		console.log(`Loaded ${dcUsersById.size} Discord members by ID`);
@@ -251,6 +253,8 @@ async function fetchApiKeyFromChannel(channelId) {
 	const claimedDiscordIds = new Set();
 	const skippedMembers = new Set();
 	const newDuplicateDiscordIdLog = [];
+	const discordLinkConflictLog = [];
+	const staleDiscordHandleLog = [];
 	let count = 0;
 
 	for (const member of allMembers) {
@@ -259,7 +263,11 @@ async function fetchApiKeyFromChannel(channelId) {
 			count++;
 			console.log(`Processing ${count}/${allMembers.length}: ${member.uuid}`);
 
-			const [mojangRes, profileApi] = await Promise.all([mojangFetch(`https://sessionserver.mojang.com/session/minecraft/profile/${member.uuid}`), hypixelFetch(`https://api.hypixel.net/v2/skyblock/profiles?key=${apiKey}&uuid=${member.uuid}`)]);
+			const [mojangRes, profileApi, hypixelPlayerRes] = await Promise.all([
+				mojangFetch(`https://sessionserver.mojang.com/session/minecraft/profile/${member.uuid}`),
+				hypixelFetch(`https://api.hypixel.net/v2/skyblock/profiles?key=${apiKey}&uuid=${member.uuid}`),
+				hypixelFetch(`https://api.hypixel.net/v2/player?key=${apiKey}&uuid=${member.uuid}`),
+			]);
 
 			let username = "undefined";
 			if (mojangRes) {
@@ -267,6 +275,17 @@ async function fetchApiKeyFromChannel(channelId) {
 					username = JSON.parse(await mojangRes.text())?.name ?? "undefined";
 				} catch {
 					username = "undefined";
+				}
+			}
+
+			// Players can link their own Discord account on Hypixel. Most never do, so this is
+			// only ever a better hint, never a replacement for the nickname matching below.
+			let discordHandle = null;
+			if (hypixelPlayerRes) {
+				try {
+					discordHandle = JSON.parse(await hypixelPlayerRes.text())?.player?.socialMedia?.links?.DISCORD ?? null;
+				} catch {
+					discordHandle = null;
 				}
 			}
 
@@ -296,6 +315,23 @@ async function fetchApiKeyFromChannel(channelId) {
 				if (existingCredentials.ign != username && username != "undefined") {
 					await logChange(`${existingCredentials.ign} changed their Minecraft username to ${username}.`);
 					await updatePlayerIgn(member.uuid, username);
+				}
+			}
+
+			const handleMember = discordHandle ? dcUsersByUsername.get(discordHandle.toLowerCase()) ?? null : null;
+			const storedDiscordId = existingCredentials?.discord_id && existingCredentials.discord_id != "undefined" ? existingCredentials.discord_id : null;
+
+			// Checked even when the stored link already resolved, otherwise a stored link that
+			// points at the wrong account is never surfaced.
+			if (handleMember && storedDiscordId && handleMember.user.id != storedDiscordId) {
+				discordLinkConflictLog.push({ username, handle: discordHandle, storedDiscordId, handleDiscordId: handleMember.user.id });
+			}
+
+			if (!discordMember) {
+				if (handleMember) {
+					discordMember = handleMember;
+				} else if (discordHandle && !storedDiscordId) {
+					staleDiscordHandleLog.push({ username, handle: discordHandle });
 				}
 			}
 
@@ -436,6 +472,26 @@ async function fetchApiKeyFromChannel(channelId) {
 			console.log(`  discord_id ${entry.discordId}: uuid ${entry.uuids[0]} (ign: ${entry.igns[0]}) already had it, uuid ${entry.uuids[1]} (ign: ${entry.igns[1]}) was just assigned the same discord_id.`);
 		});
 		console.log("Please check the player_credentials table and clear the stale discord_id manually.");
+		console.log("##############################################");
+	}
+
+	if (discordLinkConflictLog.length > 0) {
+		console.log("##############################################");
+		console.log("HYPIXEL-LINKED DISCORD ACCOUNTS DISAGREE WITH STORED LINKS:");
+		discordLinkConflictLog.forEach(entry => {
+			console.log(`  ${entry.username} links Discord "${entry.handle}" (${entry.handleDiscordId}) on Hypixel but is stored as ${entry.storedDiscordId}.`);
+		});
+		console.log("The stored link was kept this run. Clear the stale discord_id in player_credentials if it is wrong.");
+		console.log("##############################################");
+	}
+
+	if (staleDiscordHandleLog.length > 0) {
+		console.log("##############################################");
+		console.log(`LINKED DISCORD HANDLES WITH NO MATCHING MEMBER (${staleDiscordHandleLog.length}):`);
+		staleDiscordHandleLog.forEach(entry => {
+			console.log(`  ${entry.username} links Discord "${entry.handle}" but no member of this server has that username.`);
+		});
+		console.log("Usually means they changed their Discord username or left the server.");
 		console.log("##############################################");
 	}
 
