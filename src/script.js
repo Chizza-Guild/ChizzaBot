@@ -83,26 +83,26 @@ async function manageUserRoles(discordMember, skyblockBracket, catacombsBracket,
 }
 
 async function fetchGuildMembers(name, label) {
-	const findRes = await hypixelFetch(`https://api.hypixel.net/findGuild?key=${apiKey}&byName=${encodeURIComponent(name)}`);
-	const findResText = findRes ? await findRes.text() : "";
-	if (!findRes || findRes.status == 403 || findResText.includes("Forbidden")) warnWithBigText("Invalid API Key");
+	// /v2/guild resolves the guild by name directly and returns its members, so this
+	// replaces the deprecated /findGuild -> /guild name-to-id round trip.
+	const guildRes = await hypixelFetch(`https://api.hypixel.net/v2/guild?key=${apiKey}&name=${encodeURIComponent(name)}`);
+	if (!guildRes) warnWithBigText("Invalid API Key");
 
-	const { success, guild: guildId } = JSON.parse(findResText);
-	if (!success || !guildId) warnWithBigText(`Hypixel guild not found: ${label}`);
-
-	const guildRes = await hypixelFetch(`https://api.hypixel.net/guild?key=${apiKey}&id=${guildId}`);
-	const guildJson = guildRes ? await guildRes.json() : null;
+	const guildJson = await guildRes.json().catch(() => null);
+	if (guildJson?.cause === "Invalid API key") warnWithBigText("Invalid API Key");
+	// A missing guild comes back as {"success":true,"guild":null}, so check the guild itself.
 	if (!guildJson?.success || !guildJson?.guild) warnWithBigText(`Failed to fetch guild data: ${label}`);
 
-	return guildJson.guild.members;
+	return guildJson.guild.members ?? [];
 }
 
 async function testApiKey(key) {
 	try {
-		const res = await hypixelFetch(`https://api.hypixel.net/findGuild?key=${key}&byName=test`);
+		const res = await hypixelFetch(`https://api.hypixel.net/v2/guild?key=${key}&name=test`);
 		if (!res) return false;
-		const text = await res.text();
-		return res.status != 403 && !text.includes("Forbidden");
+		const json = await res.json().catch(() => null);
+		if (!json) return false;
+		return !json.cause;
 	} catch {
 		return false;
 	}
