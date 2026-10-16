@@ -1,5 +1,5 @@
 import { ProfileNetworthCalculator } from "skyhelper-networth";
-import { hypixelFetch } from "./hypixel.js";
+import { hypixelFetch, readJson } from "./hypixel.js";
 
 export function getCatacombsBracket(experience) {
 	if (!experience) return null;
@@ -115,8 +115,11 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 	let inventoryApiClosed = "no";
 
 	if (!Array.isArray(profileApiJson?.profiles)) {
+		// Returning `totals` here used to yield an object with no experiences/money keys at
+		// all, which the caller happily wrote to Supabase as NULL and which then broke
+		// every player's stats on the next read. Signal failure instead.
 		console.warn(`Hypixel returned unexpected profiles shape for ${uuid}`);
-		return totals;
+		return null;
 	}
 
 	for (const profile of profileApiJson.profiles) {
@@ -130,8 +133,8 @@ export async function getDataFromPlayer(profileApiJson, uuid, apiKey) {
 		let museumData = {};
 		const museumRes = await hypixelFetch(`https://api.hypixel.net/v2/skyblock/museum?key=${apiKey}&profile=${profile.profile_id}`);
 		if (museumRes) {
-			const museumJson = await museumRes.json();
-			if (museumJson.success && museumJson.members) {
+			const museumJson = await readJson(museumRes);
+			if (museumJson?.success && museumJson.members) {
 				museumData = museumJson.members?.[uuid.replace(/-/g, "")] || {};
 			}
 		} else {

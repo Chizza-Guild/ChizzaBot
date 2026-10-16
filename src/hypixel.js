@@ -135,5 +135,18 @@ export const mojangLimiter = new RateLimiter("Mojang", MOJANG_MIN_INTERVAL_MS);
 
 limiters.push(hypixelLimiter, mojangLimiter);
 
+// The retry wrapper only covers obtaining the Response object. Reading the body can still
+// fail mid-stream when Hypixel drops a large connection, and that error used to escape the
+// member loop and silently drop that player for the whole run.
+export async function readJson(res) {
+	if (!res) return null;
+	try {
+		return await res.json();
+	} catch (err) {
+		console.warn(`[fetch] Could not read JSON body: ${err.message}`);
+		return null;
+	}
+}
+
 export const hypixelFetch = createLimitedFetch(hypixelLimiter);
 export const mojangFetch = createLimitedFetch(mojangLimiter, { retries: 4 });

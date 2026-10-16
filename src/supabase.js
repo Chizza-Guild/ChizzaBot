@@ -57,24 +57,39 @@ export async function getAllPlayerCredentials() {
 
 export async function getMostRecentStats() {
 	try {
-		const { data, error } = await supabase.from("player_all_statistics").select("uuid, experiences, money").order("day", { ascending: false });
+		// Bounded so this cannot grow without limit as history accumulates. Rows come back
+		// newest-first, so the cap only ever drops the oldest days.
+	const { data, error } = await supabase.from("player_all_statistics").select("uuid, experiences, money").order("day", { ascending: false }).limit(5000);
 		if (error) throw error;
+		if (data.length >= 5000) console.warn(`Stats query hit the 5000 row cap; oldest days were ignored.`);
 
 		const statsMap = new Map();
-		data.forEach(stat => {
-			const normalizedUuid = stat.uuid.replace(/-/g, "");
-			if (!statsMap.has(normalizedUuid)) {
-				statsMap.set(normalizedUuid, {
-					skyblockLevel: stat.experiences[0],
-					catacombsLevel: stat.experiences[3],
-					networth: stat.money[0],
-				});
+		let skippedRows = 0;
+
+		// Rows come back newest-first, so the first usable row per player wins. Rows with
+		// missing arrays are skipped rather than throwing, which previously wiped the stats
+		// of every single player because of one bad row.
+		for (const stat of data) {
+			const normalizedUuid = stat.uuid?.replace(/-/g, "");
+			if (!normalizedUuid || statsMap.has(normalizedUuid)) continue;
+
+			if (!Array.isArray(stat.experiences) || !Array.isArray(stat.money)) {
+				skippedRows++;
+				continue;
 			}
-		});
+
+			statsMap.set(normalizedUuid, {
+				skyblockLevel: stat.experiences[0],
+				catacombsLevel: stat.experiences[3],
+				networth: stat.money[0],
+			});
+		}
+
+		if (skippedRows) console.warn(`Skipped ${skippedRows} stat rows with missing experience/money data.`);
 
 		return statsMap;
 	} catch (error) {
-		console.log(error);
+		console.error("Failed to load most recent stats from Supabase:", error);
 		return new Map();
 	}
 }

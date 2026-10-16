@@ -4,7 +4,7 @@ const { Client, GatewayIntentBits } = require("discord.js");
 const { checkWordleResults, parseWordleMessage } = require("./wordle.js");
 const { loadEnvFromSupabase, loadBannedPlayers, addChangelogEntry, getAllPlayerCredentials, getMostRecentStats, insertPlayerStatistics, upsertPlayerCredentials, updatePlayerIgn, updatePlayerStatus } = require("./supabase.js");
 const { getDataFromPlayer, getCatacombsBracket, getSkyblockBracket, getNetworthBracket } = require("./datafetch.js");
-const { hypixelFetch, mojangFetch, logRequestStats } = require("./hypixel.js");
+const { hypixelFetch, mojangFetch, logRequestStats, readJson } = require("./hypixel.js");
 
 let apiKey = process.env.HYPIXEL_API_KEY;
 const codeRunner = process.env.CODE_RUNNER_NAME;
@@ -214,6 +214,10 @@ async function fetchApiKeyFromChannel(channelId) {
 
 	console.log("Loading player credentials from Supabase...");
 	const credentialsMap = await getAllPlayerCredentials();
+	// Snapshot who was in a guild before the loop below mutates credentialsMap. This is the
+	// real membership list. The stats table cannot be used for it: players with no Skyblock
+	// profile never get a stats row, so they looked brand new on every single run.
+	const previouslyInGuild = new Set(credentialsMap.keys());
 	console.log(`Loaded ${credentialsMap.size} player credentials from Supabase`);
 
 	console.log("Loading most recent stats from Supabase...");
@@ -298,8 +302,17 @@ async function fetchApiKeyFromChannel(channelId) {
 				console.warn(`Skipping stats for ${username} — Hypixel API failed after retries.`);
 				fetchFailed = true;
 			} else {
-				const profileApiJson = await profileApi.json();
-				allData = await getDataFromPlayer(profileApiJson, member.uuid, apiKey);
+				const profileApiJson = await readJson(profileApi);
+				if (!profileApiJson) {
+					console.warn(`Skipping stats for ${username} — could not read Hypixel profile response.`);
+					fetchFailed = true;
+				} else {
+					allData = await getDataFromPlayer(profileApiJson, member.uuid, apiKey);
+					if (!allData) {
+						console.warn(`Skipping stats for ${username} — unexpected Skyblock profile shape.`);
+						fetchFailed = true;
+					}
+				}
 			}
 
 			let discordMember = null;
@@ -500,68 +513,61 @@ async function fetchApiKeyFromChannel(channelId) {
 		await insertPlayerStatistics(newStatsToInsert);
 	}
 
-	if (previousStatsMap.size > 0) {
-		const previousUUIDs = new Set(previousStatsMap.keys());
-		const currentUUIDs = new Set(Object.keys(currentCredentials));
+	// Membership changes come from the credentials snapshot, so they are reported even for
+	// players who have no Skyblock profile and therefore no stats at all.
+	const currentUUIDs = new Set(Object.keys(currentCredentials));
 
-		const joined = [];
-		const left = [];
+	const joined = [];
+	const left = [];
 
-		for (const uuid of currentUUIDs) {
-			if (!previousUUIDs.has(uuid)) {
-				joined.push(currentCredentials[uuid].username);
-				updatePlayerStatus(uuid, currentCredentials[uuid].guildRole);
-			}
+	for (const uuid of currentUUIDs) {
+		if (!previouslyInGuild.has(uuid)) {
+			joined.push(currentCredentials[uuid].username);
 		}
+		updatePlayerStatus(uuid, currentCredentials[uuid].guildRole);
+	}
 
-		for (const uuid of previousUUIDs) {
-			if (!currentUUIDs.has(uuid)) {
-				const credentials = credentialsMap.get(uuid);
-				if (credentials) {
-					left.push(credentials.ign);
-					updatePlayerStatus(uuid, "Not in guild");
-				}
-			}
+	for (const uuid of previouslyInGuild) {
+		if (!currentUUIDs.has(uuid)) {
+			const credentials = credentialsMap.get(uuid);
+			if (credentials) left.push(credentials.ign);
+			updatePlayerStatus(uuid, "Not in guild");
 		}
+	}
 
-		for (const uuid of currentUUIDs) {
-			if (previousUUIDs.has(uuid)) {
-				updatePlayerStatus(uuid, currentCredentials[uuid].guildRole);
-			}
-		}
+	if (joined.length) await logChange(`Welcome to our guild: ${joined.join(", ")}!`);
+	if (left.length) await logChange(`Members left: ${left.join(", ")}.`);
 
-		if (joined.length) await logChange(`Welcome to our guild: ${joined.join(", ")}!`);
-		if (left.length) await logChange(`Members left: ${left.join(", ")}.`);
-
-		for (const uuid of currentUUIDs) {
-			if (previousUUIDs.has(uuid)) {
-				const previousStats = previousStatsMap.get(uuid);
-				const currentStats = currentCredentials[uuid];
-
-				const previousSBBracket = getSkyblockBracket(previousStats.skyblockLevel);
-				const currentSBBracket = getSkyblockBracket(newStatsToInsert.find(item => item.uuid == uuid)?.experiences[0]);
-
-				if (currentSBBracket && previousSBBracket != currentSBBracket) {
-					await logChange(`Congratulations ${currentStats.username} on reaching Skyblock level bracket ${currentSBBracket}! Enjoy your new role!`);
-				}
-
-				const previousCataBracket = getCatacombsBracket(previousStats.catacombsLevel);
-				const currentCataBracket = getCatacombsBracket(newStatsToInsert.find(item => item.uuid == uuid)?.experiences[3]);
-
-				if (currentCataBracket && previousCataBracket != currentCataBracket) {
-					await logChange(`Congratulations ${currentStats.username} on reaching Catacombs level bracket ${currentCataBracket}! Enjoy your new role!`);
-				}
-
-				const previousNWBracket = getNetworthBracket(previousStats.networth);
-				const currentNWBracket = getNetworthBracket(newStatsToInsert.find(item => item.uuid == uuid)?.money[0]);
-
-				if (currentNWBracket && previousNWBracket != currentNWBracket) {
-					await logChange(`Congratulations ${currentStats.username} on reaching Networth bracket ${currentNWBracket}! Enjoy your new role!`);
-				}
-			}
-		}
+	if (previousStatsMap.size === 0) {
+		console.log("No previous stats found, skipping level change detection.");
 	} else {
-		console.log("No previous stats found, skipping change detection.");
+		for (const uuid of currentUUIDs) {
+			const previousStats = previousStatsMap.get(uuid);
+			if (!previousStats) continue;
+
+			const currentStats = currentCredentials[uuid];
+
+			const previousSBBracket = getSkyblockBracket(previousStats.skyblockLevel);
+			const currentSBBracket = getSkyblockBracket(newStatsToInsert.find(item => item.uuid == uuid)?.experiences?.[0]);
+
+			if (currentSBBracket && previousSBBracket != currentSBBracket) {
+				await logChange(`Congratulations ${currentStats.username} on reaching Skyblock level bracket ${currentSBBracket}! Enjoy your new role!`);
+			}
+
+			const previousCataBracket = getCatacombsBracket(previousStats.catacombsLevel);
+			const currentCataBracket = getCatacombsBracket(newStatsToInsert.find(item => item.uuid == uuid)?.experiences?.[3]);
+
+			if (currentCataBracket && previousCataBracket != currentCataBracket) {
+				await logChange(`Congratulations ${currentStats.username} on reaching Catacombs level bracket ${currentCataBracket}! Enjoy your new role!`);
+			}
+
+			const previousNWBracket = getNetworthBracket(previousStats.networth);
+			const currentNWBracket = getNetworthBracket(newStatsToInsert.find(item => item.uuid == uuid)?.money?.[0]);
+
+			if (currentNWBracket && previousNWBracket != currentNWBracket) {
+				await logChange(`Congratulations ${currentStats.username} on reaching Networth bracket ${currentNWBracket}! Enjoy your new role!`);
+			}
+		}
 	}
 
 	await logChange("Code running completed by " + codeRunner + ".");
