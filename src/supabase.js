@@ -28,6 +28,7 @@ export async function loadEnvFromSupabase() {
 		wordleChannelId: data.wordle_channel,
 		serverId: data.server_id,
 		apiKeyId: data.api_key_channel_id,
+		secretChannelId: data.secret_channel_id?.trim() || null,
 	};
 }
 
@@ -35,7 +36,7 @@ export async function loadBannedPlayers() {
 	const { data, error } = await supabase.from("banned_uuids").select("uuid");
 	if (error) throw error;
 
-	return new Set(data.map(row => row.uuid));
+	return new Set(data.map(row => row.uuid.replace(/-/g, "").toLowerCase()));
 }
 
 export async function addChangelogEntry(text, timestamp) {
@@ -94,12 +95,38 @@ export async function getMostRecentStats() {
 	}
 }
 
+export async function getRecentSkillStatistics(fromDay, toDay) {
+	const pageSize = 1000;
+	const rows = [];
+	let from = 0;
+
+	while (true) {
+		const { data, error } = await supabase
+			.from("player_all_statistics")
+			.select("uuid, day, experiences, selections")
+			.gte("day", fromDay)
+			.lte("day", toDay)
+			.order("day", { ascending: true })
+			.order("uuid", { ascending: true })
+			.range(from, from + pageSize - 1);
+
+		if (error) throw error;
+		rows.push(...data);
+		if (data.length < pageSize) break;
+		from += pageSize;
+	}
+
+	return rows;
+}
+
 export async function insertPlayerStatistics(newStatsToInsert) {
 	try {
-		const { data, error } = await supabase.from("player_all_statistics").upsert(newStatsToInsert, { onConflict: ["uuid", "day"] });
+		const { error } = await supabase.from("player_all_statistics").upsert(newStatsToInsert, { onConflict: ["uuid", "day"] });
 		if (error) throw error;
+		return true;
 	} catch (err) {
 		console.error("Supabase insert failed:", err);
+		return false;
 	}
 }
 

@@ -2,12 +2,14 @@ require("dotenv").config();
 const fetch = require("node-fetch");
 const { Client, GatewayIntentBits } = require("discord.js");
 const { checkWordleResults, parseWordleMessage } = require("./wordle.js");
-const { loadEnvFromSupabase, loadBannedPlayers, addChangelogEntry, getAllPlayerCredentials, getMostRecentStats, insertPlayerStatistics, upsertPlayerCredentials, updatePlayerIgn, updatePlayerStatus } = require("./supabase.js");
+const { loadEnvFromSupabase, loadBannedPlayers, addChangelogEntry, getAllPlayerCredentials, getMostRecentStats, getRecentSkillStatistics, insertPlayerStatistics, upsertPlayerCredentials, updatePlayerIgn, updatePlayerStatus } = require("./supabase.js");
 const { getDataFromPlayer, getCatacombsBracket, getSkyblockBracket, getNetworthBracket } = require("./datafetch.js");
 const { hypixelFetch, mojangFetch, logRequestStats, readJson } = require("./hypixel.js");
+const { buildXpAlerts, sendXpAlerts, todayUtc, offsetDay } = require("./xpcheck.js");
 
 let apiKey = process.env.HYPIXEL_API_KEY;
 const codeRunner = process.env.CODE_RUNNER_NAME;
+const dryRun = process.argv.slice(2).includes("--dry-run");
 const SKYBLOCK_ROLES = ["480+", "440 - 479", "400 - 439", "360 - 399", "320 - 359", "280 - 319", "240 - 279", "200 - 239", "160 - 199", "120 - 159", "80 - 119", "40 - 79", "0 - 39"];
 const CATACOMBS_ROLES = ["Cata 30+", "Cata 35+", "Cata 40+", "Cata 45+", "Cata 50+"];
 const NETWORTH_ROLES = ["1B+", "5B+", "10B+", "25B+", "100B+"];
@@ -25,12 +27,72 @@ let botTextSendChannelId;
 let wordleChannelId;
 let serverId;
 let apiKeyChannelId;
+let secretChannelId;
+let secretChannel;
 
 async function logChange(message) {
 	console.log(message);
 	const timestamp = new Date().toISOString();
 	await addChangelogEntry(message, timestamp);
 	if (channel) await channel.send(message);
+}
+
+async function ensureSecretChannel() {
+	if (secretChannel) return secretChannel;
+	if (!secretChannelId) return null;
+
+	try {
+		secretChannel = await client.channels.fetch(secretChannelId);
+		console.log("Connected to secret channel.");
+		return secretChannel;
+	} catch (error) {
+		console.error("Error setting up secret channel:", error);
+		return null;
+	}
+}
+
+async function sendSecretMessage(message) {
+	console.log(`[secret] ${message}`);
+	if (dryRun) return true;
+
+	const secret = await ensureSecretChannel();
+	if (!secret) {
+		console.warn("Secret channel not available; message was not sent.");
+		return false;
+	}
+
+	try {
+		await secret.send({ content: message, allowedMentions: { parse: [] } });
+		return true;
+	} catch (error) {
+		console.error("Failed to send secret message:", error);
+		return false;
+	}
+}
+
+async function checkSkillXpGains(referenceDay, members, bannedUuids) {
+	const fromDay = offsetDay(referenceDay, -6);
+	const rows = await getRecentSkillStatistics(fromDay, referenceDay);
+
+	if (!rows.some(row => row.day === referenceDay)) {
+		console.log(`No skill statistics found for ${referenceDay}; skipping XP alerts.`);
+		return;
+	}
+
+	const alerts = buildXpAlerts(rows, members, { bannedUuids, referenceDay });
+	if (alerts.length === 0) {
+		console.log(`No skill XP gains over the limits for ${referenceDay}.`);
+		return;
+	}
+
+	const secret = dryRun ? secretChannel : await ensureSecretChannel();
+	const processed = await sendXpAlerts(secret, alerts, { dryRun });
+
+	if (dryRun) {
+		console.log(`Dry run: ${processed} skill XP alert(s) would be sent for ${referenceDay}.`);
+	} else {
+		console.log(`Skill XP alerts: ${processed}/${alerts.length} sent for ${referenceDay}.`);
+	}
 }
 
 function warnWithBigText(message) {
@@ -83,14 +145,11 @@ async function manageUserRoles(discordMember, skyblockBracket, catacombsBracket,
 }
 
 async function fetchGuildMembers(name, label) {
-	// /v2/guild resolves the guild by name directly and returns its members, so this
-	// replaces the deprecated /findGuild -> /guild name-to-id round trip.
 	const guildRes = await hypixelFetch(`https://api.hypixel.net/v2/guild?key=${apiKey}&name=${encodeURIComponent(name)}`);
 	if (!guildRes) warnWithBigText("Invalid API Key");
 
 	const guildJson = await guildRes.json().catch(() => null);
 	if (guildJson?.cause === "Invalid API key") warnWithBigText("Invalid API Key");
-	// A missing guild comes back as {"success":true,"guild":null}, so check the guild itself.
 	if (!guildJson?.success || !guildJson?.guild) warnWithBigText(`Failed to fetch guild data: ${label}`);
 
 	return guildJson.guild.members ?? [];
@@ -131,6 +190,7 @@ async function fetchApiKeyFromChannel(channelId) {
 	wordleChannelId = env.wordleChannelId;
 	serverId = env.serverId;
 	apiKeyChannelId = env.apiKeyId;
+	secretChannelId = env.secretChannelId;
 	GUILD_ROLES = guildNames;
 
 	client.login(dcToken);
@@ -149,6 +209,12 @@ async function fetchApiKeyFromChannel(channelId) {
 				}
 			} else {
 				console.log("WORDLE_CHANNEL not configured in .env file");
+			}
+
+			if (secretChannelId) {
+				await ensureSecretChannel();
+			} else {
+				console.log("SECRET_CHANNEL not configured in misc_settings");
 			}
 
 			console.log(`Connected to Discord server: ${discordGuild.name}`);
@@ -177,7 +243,7 @@ async function fetchApiKeyFromChannel(channelId) {
 		}
 	}
 	
-    // return channel.send("funny chat message here...");
+    // return channel.send("funny message here");
 
 	if (!apiKey && apiKeyChannelId) {
 		const apiKeyChannel = await client.channels.fetch(apiKeyChannelId);
@@ -214,9 +280,6 @@ async function fetchApiKeyFromChannel(channelId) {
 
 	console.log("Loading player credentials from Supabase...");
 	const credentialsMap = await getAllPlayerCredentials();
-	// Snapshot who was in a guild before the loop below mutates credentialsMap. This is the
-	// real membership list. The stats table cannot be used for it: players with no Skyblock
-	// profile never get a stats row, so they looked brand new on every single run.
 	const previouslyInGuild = new Set(credentialsMap.keys());
 	console.log(`Loaded ${credentialsMap.size} player credentials from Supabase`);
 
@@ -256,6 +319,7 @@ async function fetchApiKeyFromChannel(channelId) {
 	const newStatsToInsert = [];
 	const claimedDiscordIds = new Set();
 	const skippedMembers = new Set();
+	const bannedReported = new Set();
 	const newDuplicateDiscordIdLog = [];
 	const discordLinkConflictLog = [];
 	const staleDiscordHandleLog = [];
@@ -282,8 +346,6 @@ async function fetchApiKeyFromChannel(channelId) {
 				}
 			}
 
-			// Players can link their own Discord account on Hypixel. Most never do, so this is
-			// only ever a better hint, never a replacement for the nickname matching below.
 			let discordHandle = null;
 			if (hypixelPlayerRes) {
 				try {
@@ -293,7 +355,10 @@ async function fetchApiKeyFromChannel(channelId) {
 				}
 			}
 
-			if (bannedSet.has(member.uuid)) await logChange(`Banned player detected in guild: ${username} (${member.uuid})`);
+			if (bannedSet.has(member.uuid) && !bannedReported.has(member.uuid)) {
+				bannedReported.add(member.uuid);
+				await sendSecretMessage(`Banned player detected in guild: ${username} (${member.uuid})`);
+			}
 
 			let allData = null;
 			let fetchFailed = false;
@@ -334,8 +399,6 @@ async function fetchApiKeyFromChannel(channelId) {
 			const handleMember = discordHandle ? dcUsersByUsername.get(discordHandle.toLowerCase()) ?? null : null;
 			const storedDiscordId = existingCredentials?.discord_id && existingCredentials.discord_id != "undefined" ? existingCredentials.discord_id : null;
 
-			// Checked even when the stored link already resolved, otherwise a stored link that
-			// points at the wrong account is never surfaced.
 			if (handleMember && storedDiscordId && handleMember.user.id != storedDiscordId) {
 				discordLinkConflictLog.push({ username, handle: discordHandle, storedDiscordId, handleDiscordId: handleMember.user.id });
 			}
@@ -508,13 +571,22 @@ async function fetchApiKeyFromChannel(channelId) {
 		console.log("##############################################");
 	}
 
+	let statsInserted = true;
 	if (newStatsToInsert.length > 0) {
 		console.log(`Inserting ${newStatsToInsert.length} player stats to Supabase...`);
-		await insertPlayerStatistics(newStatsToInsert);
+		statsInserted = await insertPlayerStatistics(newStatsToInsert);
 	}
 
-	// Membership changes come from the credentials snapshot, so they are reported even for
-	// players who have no Skyblock profile and therefore no stats at all.
+	if (statsInserted) {
+		try {
+			await checkSkillXpGains(todayUtc(), currentCredentials, bannedSet);
+		} catch (error) {
+			console.error("Failed to check skill XP gains:", error);
+		}
+	} else {
+		console.warn("Skipping skill XP alerts because the statistics insert failed.");
+	}
+
 	const currentUUIDs = new Set(Object.keys(currentCredentials));
 
 	const joined = [];
