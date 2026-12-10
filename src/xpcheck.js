@@ -5,12 +5,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Only these skills have limits. The rest of the skills and all slayers are ignored.
 export const SKILL_XP_LIMITS = {
-	Farming: 25_000_000,
-	Fishing: 25_000_000,
-	Mining: 25_000_000,
-	Combat: 25_000_000,
-	Foraging: 25_000_000,
-	Hunting: 25_000_000,
+	Farming: 50_000_000,
+	Fishing: 50_000_000,
+	Mining: 50_000_000,
+	Combat: 50_000_000,
+	Foraging: 50_000_000,
+	Hunting: 50_000_000,
 };
 
 // Positions in player_all_statistics.experiences. The array is append-only.
